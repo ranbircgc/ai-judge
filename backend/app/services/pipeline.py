@@ -79,7 +79,7 @@ def telemetry(result, elapsed_ms):
     for key in ["total_duration","load_duration","prompt_eval_duration","eval_duration"]:
         if isinstance(result.get(key),(int,float)):
             metrics[key.replace("_duration","_ms")]=round(result[key]/1_000_000,2)
-    for key in ["prompt_eval_count","eval_count","done_reason"]:
+    for key in ["prompt_eval_count","eval_count","done_reason","provider"]:
         if result.get(key) is not None: metrics[key]=result[key]
     if result.get("eval_duration",0)>0 and isinstance(result.get("eval_count"),int):
         metrics["tokens_per_second"]=round(result["eval_count"]*1e9/result["eval_duration"],2)
@@ -135,6 +135,7 @@ async def structured(db, audit, client, model, prompt, cls, max_tokens, config, 
             error=exc
             record(audit,role,model,{},int((time.perf_counter()-started)*1000),attempt=attempt,seed=(config["seed"]+attempt-1)%2147483648,status="error",error=str(exc)[:500])
             db.commit()
+            if getattr(exc,"non_retryable",False):break
     raise OllamaError(f"Invalid or unavailable {cls.__name__} output: {error}")
 
 async def compare_pair(db, audit, client, ev, a, b, config, reference):
@@ -152,7 +153,7 @@ async def compare_pair(db, audit, client, ev, a, b, config, reference):
     log(audit,"pair",f"Pair {a.answer_id} / {b.answer_id}: {status}")
     db.commit()
 
-async def run_evaluation(db_factory, evaluation_id: str, temperature: float=.2, max_tokens: int=1200):
+async def run_evaluation(db_factory, evaluation_id: str, temperature: float=.2, max_tokens: int=1200, runtime=None):
     async with pipeline_lock:
         db: Session = db_factory(); ev=None; client=None; audit=None
         try:
@@ -169,7 +170,7 @@ async def run_evaluation(db_factory, evaluation_id: str, temperature: float=.2, 
                 reference=(reference+"\nKnown benchmark target: "+probe.expected).strip()
                 audit.objective={"benchmark_id":probe.id,"expected":probe.expected,"kind":probe.kind,"generators":{},"final":None}
                 db.commit()
-            client=OllamaClient()
+            client=runtime or OllamaClient()
             stage(db,ev,audit,"Generating independent answers")
             rows=[ModelResponse(evaluation_id=ev.id,model_name=model,status="pending") for model in ev.generator_models]
             db.add_all(rows);db.commit()
@@ -281,4 +282,5 @@ async def run_evaluation(db_factory, evaluation_id: str, temperature: float=.2, 
             if ev and ev.audit:finish(db,ev,ev.audit,"Pipeline failed","failed",str(error))
         finally:
             if client and hasattr(client,"unload"):await client.unload()
+            if runtime and hasattr(runtime,"close"):runtime.close()
             db.close()

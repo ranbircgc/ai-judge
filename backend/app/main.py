@@ -1,7 +1,7 @@
 import asyncio, json, uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, UTC
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, inspect, text
@@ -9,7 +9,8 @@ from sqlalchemy.orm import Session, selectinload
 from .core.config import get_settings
 from .database import Base, SessionLocal, engine, get_db
 from .models import Evaluation, EvaluationAudit, ModelResponse, AppPreferences
-from .schemas import EvaluationCreate, EvaluationOut, SettingsIn
+from .schemas import EvaluationCreate, EvaluationOut, SettingsIn, CloudConnect
+from .services.cloud import CloudClient, CloudError, InferenceRouter, is_cloud, public_providers
 from .services.ollama import OllamaClient, OllamaError, is_local_model
 from .services.pipeline import run_evaluation, log
 from .services.benchmarks import BY_ID, public_catalog
@@ -33,7 +34,7 @@ async def lifespan(app: FastAPI):
     for task in tasks: task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
 background_tasks: dict[str, asyncio.Task] = {}
-app = FastAPI(title="AI JUDGE", version="3.0.0", lifespan=lifespan)
+app = FastAPI(title="AI JUDGE", version="3.1.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=get_settings().cors_origins.split(","), allow_methods=["*"], allow_headers=["*"])
 
 @app.get("/")
@@ -63,17 +64,39 @@ async def model_status():
     try: return {"connected":True, "models":len(await OllamaClient().local_model_names())}
     except OllamaError as e: return {"connected":False, "detail":str(e), "models":0}
 
+@app.get("/api/v1/cloud/providers")
+def cloud_providers(): return public_providers()
+
+@app.post("/api/v1/cloud/models")
+async def cloud_models(payload: CloudConnect, api_key: str | None = Header(default=None, alias="X-AI-Judge-Key")):
+    client=None
+    try:
+        client=CloudClient(payload.provider,api_key or "")
+        return await client.models()
+    except CloudError as exc:
+        raise HTTPException(400,str(exc)) from None
+    finally:
+        if client:client.clear()
+
 @app.post("/api/v1/evaluations", response_model=EvaluationOut, status_code=202)
-async def create_evaluation(payload: EvaluationCreate, db: Session = Depends(get_db)):
+async def create_evaluation(payload: EvaluationCreate, db: Session = Depends(get_db), api_key: str | None = Header(default=None,alias="X-AI-Judge-Key")):
     if db.query(Evaluation).filter(Evaluation.status.in_(["queued","running"])).count() >= 32:
         raise HTTPException(429,"Queue is full. Wait for or cancel existing evaluations.")
-    try: local_models = await OllamaClient().local_model_names()
-    except OllamaError as e: raise HTTPException(503, str(e)) from e
-    requested = set(payload.generator_models) | {payload.judge_model}
-    if payload.reviewer_model: requested.add(payload.reviewer_model)
-    unavailable = sorted(requested - local_models)
-    if unavailable:
-        raise HTTPException(422, f"Only installed local models may be used. Unavailable: {', '.join(unavailable)}")
+    requested=set(payload.generator_models)|{payload.judge_model}
+    if payload.reviewer_model:requested.add(payload.reviewer_model)
+    cloud_requested={m for m in requested if is_cloud(m)}
+    local_requested=requested-cloud_requested
+    runtime=None
+    if local_requested:
+        try:local_models=await OllamaClient().local_model_names()
+        except OllamaError as exc:raise HTTPException(503,str(exc)) from None
+        unavailable=sorted(local_requested-local_models)
+        if unavailable:raise HTTPException(422,f"Local models unavailable: {', '.join(unavailable)}")
+    if cloud_requested:
+        if not api_key:raise HTTPException(400,"Connect a cloud provider with your API key before starting the run.")
+        # No API key is stored on the evaluation or in the database.
+    elif api_key:
+        raise HTTPException(400,"Do not send a cloud credential for a local-only evaluation.")
     if payload.benchmark_id:
         probe=BY_ID.get(payload.benchmark_id)
         if not probe or payload.question != probe.question:
@@ -87,17 +110,31 @@ async def create_evaluation(payload: EvaluationCreate, db: Session = Depends(get
         raise HTTPException(422,"Output limit must leave room for the prompt in context.")
     if len(payload.question.encode())+len(payload.reference.encode())+data["max_tokens"]+650>data["context_tokens"]:
         raise HTTPException(422,"Question/reference exceeds the conservative context budget. Increase context or reduce output length.")
+    if cloud_requested:
+        cloud_client=None
+        try:
+            cloud_client=CloudClient(payload.cloud_provider,api_key or "")
+            await cloud_client.models()
+            unavailable=cloud_requested-(cloud_client.catalog or set())
+            if unavailable:raise CloudError("Selected cloud model unavailable: "+", ".join(sorted(unavailable)))
+            runtime=InferenceRouter(cloud_client)
+        except CloudError as exc:
+            if cloud_client:cloud_client.clear()
+            raise HTTPException(400,str(exc)) from None
     ev=Evaluation(methodology_version=3,id=f"AIJ-{uuid.uuid4().hex[:8].upper()}",question=payload.question,
                   category="Benchmark" if payload.benchmark_id else payload.category,mode=payload.mode,
                   generator_models=payload.generator_models,judge_model=payload.judge_model)
-    config={k:data[k] for k in ("temperature","max_tokens","profile","reviewer_model","reference","seed","context_tokens","benchmark_id")}
+    config={k:data[k] for k in ("temperature","max_tokens","profile","reviewer_model","reference","seed","context_tokens","benchmark_id","cloud_provider")}
     ev.audit=EvaluationAudit(config=config,events=[],telemetry={},comparisons=[])
     log(ev.audit,"stage","Queued")
     db.add(ev);db.commit();db.refresh(ev)
-    task=asyncio.create_task(run_evaluation(SessionLocal,ev.id))
+    task=asyncio.create_task(run_evaluation(SessionLocal,ev.id,runtime=runtime) if runtime else run_evaluation(SessionLocal,ev.id))
     key=ev.id
     background_tasks[key]=task
-    task.add_done_callback(lambda _:background_tasks.pop(key,None))
+    def completed(_):
+        background_tasks.pop(key,None)
+        if runtime:runtime.close()
+    task.add_done_callback(completed)
     return ev
 
 @app.post("/api/v1/evaluations/{eid}/cancel",response_model=EvaluationOut)
