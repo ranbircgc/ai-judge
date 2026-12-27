@@ -29,3 +29,6 @@ v2 has local independent generation, pointwise rubric scoring, synthesis and a l
 
 ## Non-goals
 No paid/cloud inference, model downloads, automatic online fact-checking, unsandboxed code execution, statistically invalid global leaderboard, or externally published deployment. An independent reviewer and deterministic exact check are not proof of general factual correctness.
+
+## v3.1 follow-up: optional BYOK cloud inference
+The user opted in to cloud support after v3. Local-only remains the default; explicit cloud or hybrid selections require credentials and consent. No keys or billing details are bundled, and no provider requests are made by default. See CLOUD_MODE.md.

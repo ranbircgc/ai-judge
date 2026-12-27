@@ -14,14 +14,15 @@ BASES = {
     "openai": "https://api.openai.com/v1",
 }
 LABELS = {"groq":"Groq", "openrouter":"OpenRouter", "gemini":"Gemini", "openai":"OpenAI"}
-MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./:+-]{0,165}$")
-NON_CHAT = re.compile(r"(?:embed|whisper|tts|moderation|prompt.guard|transcri|realtime|image-generation|dall-e|rerank|orpheus|audio|sora)", re.I)
+MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./:+-]{0,159}$")
+NON_CHAT = re.compile(r"(?:embed|whisper|tts|moderation|prompt.guard|transcri|realtime|image-generation|gpt-image|image-preview|dall-e|rerank|orpheus|audio|sora)", re.I)
 
 class CloudError(OllamaError):
-    def __init__(self, message, *, status_code=None, non_retryable=True):
+    def __init__(self, message, *, status_code=None, non_retryable=True, format_rejected=False):
         super().__init__(message)
         self.status_code=status_code
         self.non_retryable=non_retryable
+        self.format_rejected=format_rejected
 
 def is_cloud(name: str) -> bool:
     return name.startswith("cloud:")
@@ -29,9 +30,12 @@ def is_cloud(name: str) -> bool:
 def cloud_name(provider: str, model: str) -> str:
     return f"cloud:{provider}:{model}"
 
+def valid_model_id(model):
+    return isinstance(model,str) and MODEL_RE.fullmatch(model) is not None and "//" not in model and all(part not in {".",".."} for part in model.split("/"))
+
 def parse_cloud(name: str) -> tuple[str,str]:
     parts=name.split(":",2)
-    if len(parts)!=3 or parts[0]!="cloud" or parts[1] not in BASES or not MODEL_RE.fullmatch(parts[2]):
+    if len(parts)!=3 or parts[0]!="cloud" or parts[1] not in BASES or not valid_model_id(parts[2]):
         raise CloudError("Invalid cloud model identifier")
     return parts[1],parts[2]
 
@@ -54,17 +58,21 @@ class CloudClient:
         if not key:raise CloudError("Cloud key was cleared; reconnect and retry.")
         return {"x-goog-api-key":key} if native_gemini else {"Authorization":"Bearer "+key}
 
-    def _status_error(self,status):
+    def _status_error(self,status,format_rejected=False):
         label=LABELS[self.provider]
         detail={400:"request or model options rejected",401:"API key rejected",403:"key lacks access",404:"model or endpoint unavailable",402:"account credits or billing required",429:"rate limit or quota exceeded"}.get(status,"provider request failed")
         # Do not attach provider response bodies, request headers or raw exceptions.
-        return CloudError(f"{label}: {detail} (HTTP {status}).",status_code=status)
+        return CloudError(f"{label}: {detail} (HTTP {status}).",status_code=status,format_rejected=format_rejected)
 
     async def _request(self, method, url, *, headers=None, body=None, params=None):
         try:
             async with httpx.AsyncClient(timeout=90 if method=="POST" else 15,trust_env=False,follow_redirects=False) as client:
                 resp=await client.request(method,url,headers=headers or self._headers(),json=body,params=params)
-                if not resp.is_success:raise self._status_error(resp.status_code)
+                if not resp.is_success:
+                    # Inspect only whether the provider explicitly rejected the output format.
+                    # Never expose its body or echo credentials in telemetry/error output.
+                    rejected=resp.status_code in (400,422) and bool(re.search(r"response_format|json_object|json.schema",resp.text[:3000],re.I))
+                    raise self._status_error(resp.status_code,rejected)
                 result=resp.json()
                 if not isinstance(result,dict):raise CloudError("Unexpected cloud response.")
                 return result
@@ -80,19 +88,27 @@ class CloudClient:
                 params={"pageSize":100}
                 if token:params["pageToken"]=token
                 data=await self._request("GET","https://generativelanguage.googleapis.com/v1beta/models",headers=self._headers(True),params=params)
-                for row in data.get("models",[]):
+                for row in data.get("models",[]) if isinstance(data.get("models"),list) else []:
+                    if not isinstance(row,dict):continue
                     if "generateContent" not in row.get("supportedGenerationMethods",[]):continue
-                    mid=(row.get("name") or "").removeprefix("models/")
-                    if MODEL_RE.fullmatch(mid) and not NON_CHAT.search(mid):
+                    mid=(row.get("name") or "")
+                    if not isinstance(mid,str):continue
+                    mid=mid.removeprefix("models/")
+                    if valid_model_id(mid) and not NON_CHAT.search(mid):
                         results.append({"name":cloud_name(self.provider,mid),"display_name":row.get("displayName") or mid,"size":0,"source":"cloud","details":{"family":LABELS[self.provider],"context_length":row.get("inputTokenLimit")}})
                 token=data.get("nextPageToken")
                 if not token:break
         else:
+            if self.provider=="openrouter":
+                # Its public model catalog need not authenticate, whereas /key validates the key.
+                await self._request("GET",self.base+"/key")
             data=await self._request("GET",self.base+"/models")
-            for row in data.get("data",[]):
+            for row in data.get("data",[]) if isinstance(data.get("data"),list) else []:
+                if not isinstance(row,dict):continue
                 mid=row.get("id") or ""
-                if not MODEL_RE.fullmatch(mid) or NON_CHAT.search(mid):continue
+                if not valid_model_id(mid) or NON_CHAT.search(mid):continue
                 architecture=row.get("architecture") or {}
+                if not isinstance(architecture,dict):architecture={}
                 if architecture.get("output_modalities") and "text" not in architecture["output_modalities"]:continue
                 pricing=row.get("pricing")
                 results.append({"name":cloud_name(self.provider,mid),"display_name":row.get("name") or mid,"size":0,"source":"cloud","details":{"family":LABELS[self.provider],"context_length":row.get("context_length") or row.get("context_window")},"pricing":{k:pricing.get(k) for k in ("prompt","completion")} if isinstance(pricing,dict) else None})
@@ -120,7 +136,7 @@ class CloudClient:
             data=await self._request("POST",self.base+"/chat/completions",body=body)
         except CloudError as exc:
             # Only retry a rejected format option, never auth, quota or transport errors.
-            if json_schema and exc.status_code in (400,422):
+            if json_schema and exc.format_rejected:
                 body.pop("response_format",None)
                 data=await self._request("POST",self.base+"/chat/completions",body=body)
             else:raise
@@ -130,7 +146,11 @@ class CloudClient:
         except (KeyError,IndexError,TypeError,ValueError):
             raise CloudError(f"{LABELS[self.provider]}: empty or malformed model response.",non_retryable=False) from None
         usage=data.get("usage") or {}
-        return {"response":content,"eval_count":usage.get("completion_tokens"),"prompt_eval_count":usage.get("prompt_tokens"),"done_reason":"length" if choice.get("finish_reason")=="length" else choice.get("finish_reason"),"provider":self.provider}
+        if not isinstance(usage,dict):usage={}
+        def count(key):
+            v=usage.get(key)
+            return v if isinstance(v,int) and 0<=v<=100000000 else None
+        return {"response":content,"eval_count":count("completion_tokens"),"prompt_eval_count":count("prompt_tokens"),"done_reason":"length" if choice.get("finish_reason")=="length" else choice.get("finish_reason"),"provider":self.provider}
 
 class InferenceRouter:
     """Cloud credentials exist only within one in-memory evaluation task."""

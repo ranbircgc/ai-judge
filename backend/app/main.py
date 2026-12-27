@@ -3,7 +3,8 @@ from contextlib import asynccontextmanager
 from datetime import datetime, UTC
 from fastapi import Depends, FastAPI, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, JSONResponse
+from fastapi.exceptions import RequestValidationError
 from sqlalchemy import func, inspect, text
 from sqlalchemy.orm import Session, selectinload
 from .core.config import get_settings
@@ -35,6 +36,10 @@ async def lifespan(app: FastAPI):
     await asyncio.gather(*tasks, return_exceptions=True)
 background_tasks: dict[str, asyncio.Task] = {}
 app = FastAPI(title="AI JUDGE", version="3.1.0", lifespan=lifespan)
+@app.exception_handler(RequestValidationError)
+async def safe_validation_error(request, exc):
+    # Pydantic's default response may echo invalid user inputs; do not return them.
+    return JSONResponse(status_code=422,content={"detail":[{"loc":list(e["loc"]),"msg":e["msg"],"type":e["type"]} for e in exc.errors()]})
 app.add_middleware(CORSMiddleware, allow_origins=get_settings().cors_origins.split(","), allow_methods=["*"], allow_headers=["*"])
 
 @app.get("/")
@@ -87,16 +92,13 @@ async def create_evaluation(payload: EvaluationCreate, db: Session = Depends(get
     cloud_requested={m for m in requested if is_cloud(m)}
     local_requested=requested-cloud_requested
     runtime=None
+    if cloud_requested and not api_key:raise HTTPException(400,"Connect a cloud provider with your API key before starting the run.")
+    if not cloud_requested and api_key:raise HTTPException(400,"Do not send a cloud credential for a local-only evaluation.")
     if local_requested:
         try:local_models=await OllamaClient().local_model_names()
         except OllamaError as exc:raise HTTPException(503,str(exc)) from None
         unavailable=sorted(local_requested-local_models)
         if unavailable:raise HTTPException(422,f"Local models unavailable: {', '.join(unavailable)}")
-    if cloud_requested:
-        if not api_key:raise HTTPException(400,"Connect a cloud provider with your API key before starting the run.")
-        # No API key is stored on the evaluation or in the database.
-    elif api_key:
-        raise HTTPException(400,"Do not send a cloud credential for a local-only evaluation.")
     if payload.benchmark_id:
         probe=BY_ID.get(payload.benchmark_id)
         if not probe or payload.question != probe.question:

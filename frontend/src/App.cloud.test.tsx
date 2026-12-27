@@ -1,0 +1,90 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import App from './App';
+const KEY='test-only-ui-key';
+const local=[{name:'local:8b',size:4000000000,details:{family:'Ollama'}},{name:'local:1b',size:1000000000,details:{family:'Ollama'}}];
+const cloud=[{name:'cloud:groq:mock-a',display_name:'Cloud Candidate',source:'cloud',size:0,details:{family:'Groq'}},{name:'cloud:groq:mock-j',display_name:'Cloud Judge',source:'cloud',size:0,details:{family:'Groq'}}];
+const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status,headers:{'Content-Type':'application/json'}});
+type RequestRecord={path:string;body:any;headers:Headers};
+let records:RequestRecord[]=[];
+function mockApi(localOnline:boolean, badKey=false){
+ vi.stubGlobal('fetch',vi.fn(async (url:RequestInfo|URL,init?:RequestInit)=>{
+   const path=String(url).replace('/api/v1','');const body=init?.body?JSON.parse(String(init.body)):null;const headers=new Headers(init?.headers);
+   records.push({path,body,headers});
+   if(path==='/health')return json({status:localOnline?'ok':'degraded',ollama:localOnline?'connected':'unavailable'});
+   if(path==='/models')return localOnline?json(local):json({detail:'Ollama offline'},503);
+   if(path==='/settings')return json({temperature:.2,max_tokens:1200});
+   if(path==='/benchmarks/catalog'||path==='/evaluations'&&!body)return json([]);
+   if(path==='/cloud/models')return badKey?json({detail:'Provider: API key rejected'},400):json(cloud);
+   if(path==='/evaluations'&&body)return json({id:'UI-MOCK',question:body.question,category:'auto',mode:body.mode,generator_models:body.generator_models,judge_model:body.judge_model,status:'complete',stage:'Final verdict',confidence:'MEDIUM',final_answer:'56',rationale:'Mock response',created_at:'2026-12-27T00:00:00Z',responses:[],audit:null},202);
+   return json({detail:'Unexpected test request'},404);
+ }));
+}
+beforeEach(()=>{records=[];localStorage.clear();vi.stubGlobal('scrollTo',vi.fn());});
+afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.restoreAllMocks()});
+async function connect(u:ReturnType<typeof userEvent.setup>){
+ await u.type(screen.getByLabelText('Cloud API key'),KEY);
+ await u.click(screen.getByRole('button',{name:'Connect & list models'}));
+ await screen.findByRole('checkbox',{name:/Cloud Candidate/});
+}
+describe('optional cloud UI',()=>{
+ it('runs cloud-only with Ollama down, explicit consent, and session-only key',async()=>{
+   mockApi(false);const u=userEvent.setup();render(<App/>);
+   await screen.findByText('Ollama offline');await connect(u);
+   await u.click(screen.getByRole('checkbox',{name:/Cloud Candidate/}));
+   await u.selectOptions(screen.getByLabelText('Judge model'),'cloud:groq:mock-j');
+   await u.type(screen.getByLabelText('Evaluation question'),'What is seven times eight?');
+   const button=screen.getByRole('button',{name:'Run evaluation'});
+   expect((button as HTMLButtonElement).disabled).toBe(true);
+   await u.click(screen.getByRole('checkbox',{name:/I agree to send my question/}));
+   expect((button as HTMLButtonElement).disabled).toBe(false);
+   await u.click(button);await screen.findByText('Evaluation workspace');
+   const call=records.find(r=>r.path==='/evaluations'&&r.body)!;
+   expect(call.body.mode).toBe('cloud');expect(call.body.cloud_consent).toBe(true);expect(call.body.cloud_provider).toBe('groq');
+   expect(call.headers.get('X-AI-Judge-Key')).toBe(KEY);expect(JSON.stringify(call.body)).not.toContain(KEY);
+   expect(JSON.stringify(localStorage)).not.toContain(KEY);
+ });
+ it('keeps local evaluation offline even when cloud catalog is connected',async()=>{
+   mockApi(true);const u=userEvent.setup();render(<App/>);
+   await screen.findByText('Ollama connected');await connect(u);
+   await u.type(screen.getByLabelText('Evaluation question'),'Local question');
+   expect(screen.queryByRole('checkbox',{name:/I agree to send my question/})).toBeNull();
+   await u.click(screen.getByRole('button',{name:'Run evaluation'}));
+   await screen.findByText('Evaluation workspace');
+   const call=records.find(r=>r.path==='/evaluations'&&r.body)!;
+   expect(call.body.mode).toBe('offline');expect(call.body.cloud_provider).toBeUndefined();
+   expect(call.headers.get('X-AI-Judge-Key')).toBeNull();
+ });
+ it('requires consent for hybrid mode and submits the selected provider only',async()=>{
+   mockApi(true);const u=userEvent.setup();render(<App/>);
+   await screen.findByText('Ollama connected');await connect(u);
+   await u.click(screen.getByRole('checkbox',{name:/Cloud Candidate/}));
+   await u.type(screen.getByLabelText('Evaluation question'),'Compare two models');
+   const button=screen.getByRole('button',{name:'Run evaluation'});
+   expect((button as HTMLButtonElement).disabled).toBe(true);
+   await u.click(screen.getByRole('checkbox',{name:/I agree to send my question/}));
+   await u.click(button);await screen.findByText('Evaluation workspace');
+   const call=records.find(r=>r.path==='/evaluations'&&r.body)!;
+   expect(call.body.mode).toBe('hybrid');expect(call.body.generator_models).toContain('local:1b');expect(call.headers.get('X-AI-Judge-Key')).toBe(KEY);
+ });
+ it('disconnect removes the API key and cloud selection',async()=>{
+   mockApi(false);const u=userEvent.setup();render(<App/>);
+   await screen.findByText('Ollama offline');await connect(u);
+   await u.click(screen.getByRole('checkbox',{name:/Cloud Candidate/}));
+   await u.selectOptions(screen.getByLabelText('Judge model'),'cloud:groq:mock-j');
+   await u.click(screen.getByRole('button',{name:'Disconnect'}));
+   await waitFor(()=>expect((screen.getByLabelText('Cloud API key') as HTMLInputElement).value).toBe(''));
+   expect(screen.queryByRole('checkbox',{name:/Cloud Candidate/})).toBeNull();
+   expect((screen.getByRole('button',{name:'Run evaluation'}) as HTMLButtonElement).disabled).toBe(true);
+ });
+ it('handles provider authentication failure without exposing test key',async()=>{
+   mockApi(false,true);const u=userEvent.setup();render(<App/>);
+   await screen.findByText('Ollama offline');
+   await u.type(screen.getByLabelText('Cloud API key'),KEY);
+   await u.click(screen.getByRole('button',{name:'Connect & list models'}));
+   await screen.findByText('Provider: API key rejected');
+   expect(screen.queryByRole('checkbox',{name:/Cloud Candidate/})).toBeNull();
+   expect(screen.queryByRole('checkbox',{name:/I agree to send my question/})).toBeNull();
+ });
+});

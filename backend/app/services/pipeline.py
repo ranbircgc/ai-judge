@@ -202,7 +202,7 @@ async def run_evaluation(db_factory, evaluation_id: str, temperature: float=.2, 
                 db.commit()
             successful=[r for r in rows if r.status=="complete" and r.content]
             if not successful:
-                finish(db,ev,audit,"Generation failed","failed","No model returned an answer. Check Ollama and model availability.");return
+                finish(db,ev,audit,"Generation failed","failed","No model returned an answer. Check the selected runtime, model availability and credentials/quota if using cloud.");return
             stage(db,ev,audit,"Blind rubric evaluation")
             order=successful[:];random.Random(config["seed"]).shuffle(order)
             for i,row in enumerate(order):row.answer_id=chr(65+i)
@@ -242,15 +242,15 @@ async def run_evaluation(db_factory, evaluation_id: str, temperature: float=.2, 
                 ev.final_answer,ev.rationale,ev.confidence=synthesis.final_answer,synthesis.rationale,synthesis.confidence
                 if config["profile"]!="fast":
                     reviewer=config.get("reviewer_model") or ev.judge_model
-                    stage(db,ev,audit,"Independent local review" if reviewer!=ev.judge_model else "Local verification")
+                    stage(db,ev,audit,"Independent model review" if reviewer!=ev.judge_model else "Local verification")
                     if reviewer!=ev.judge_model and hasattr(client,"unload"):await client.unload()
                     review_data={"question":ev.question,"reference":reference,"draft":ev.final_answer,"candidates":data["candidates"]}
                     review_schema=(NumericVerification if probe.kind=="numeric" else TextVerification) if probe else Verification
-                    verification=await structured(db,audit,client,reviewer,json.dumps(review_data,ensure_ascii=False)+"\nCheck the draft for factual, logical and unsupported claims. Correct only what can be supported; state unresolved uncertainty. Keep corrected_answer to the original requested format. This is a local review, not external evidence.",review_schema,max(config["max_tokens"],700),config,"review")
+                    verification=await structured(db,audit,client,reviewer,json.dumps(review_data,ensure_ascii=False)+"\nCheck the draft for factual, logical and unsupported claims. Correct only what can be supported; state unresolved uncertainty. Keep corrected_answer to the original requested format. This is a model review, not independent external evidence.",review_schema,max(config["max_tokens"],700),config,"review")
                     audit.review={"model":reviewer,"independent":reviewer!=ev.judge_model,**verification.model_dump()}
                     ev.final_answer,ev.confidence=verification.corrected_answer,verification.confidence
                     if verification.concerns:
-                        ev.rationale+="\n\nLocal review concerns:\n- "+"\n- ".join(verification.concerns)
+                        ev.rationale+="\n\nModel review concerns:\n- "+"\n- ".join(verification.concerns)
                     if not verification.supported and ev.confidence=="HIGH":ev.confidence="MEDIUM"
                     db.commit()
                 elif ev.confidence=="HIGH":
