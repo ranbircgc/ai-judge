@@ -153,3 +153,24 @@ def test_exact_schema_rejects_markdown_and_retries(monkeypatch,factory):
         attempts=[c for c in e.audit.telemetry["calls"] if c["role"]=="synthesis"]
         assert [a["status"] for a in attempts]==["error","valid"]
         assert [a["seed"] for a in attempts]==[42,43]
+
+
+def test_out_of_range_rubric_retried_and_usage_retained(monkeypatch,factory):
+    class BadRubric(Fake):
+        attempts=0
+        async def generate(self,model,prompt,**kw):
+            if model=="j" and "accuracy" in kw["json_schema"]["properties"] and self.attempts==0:
+                self.attempts+=1
+                return {"response":json.dumps({"accuracy":999,"reasoning":25,"relevance":15,"completeness":15,"clarity":10}),"prompt_eval_count":20,"eval_count":10}
+            return await super().generate(model,prompt,**kw)
+    make_case(factory,"fast",None,benchmark=True)
+    monkeypatch.setattr(pipeline,"OllamaClient",BadRubric)
+    asyncio.run(pipeline.run_evaluation(factory,"v3"))
+    with factory() as db:
+        e=db.get(Evaluation,"v3");assert e.status=="complete"
+        telemetry=e.audit.telemetry
+        calls=[c for c in telemetry["calls"] if c["role"]=="rubric"]
+        assert calls[0]["status"]=="error" and calls[0]["eval_count"]==10
+        assert calls[1]["status"]=="valid"
+        assert telemetry["adjudication"]["winner"]=="a"
+        assert telemetry["usage"]["reported_output_tokens"]>=10

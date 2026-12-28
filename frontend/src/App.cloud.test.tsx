@@ -8,14 +8,15 @@ const cloud=[{name:'cloud:groq:mock-a',display_name:'Cloud Candidate',source:'cl
 const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status,headers:{'Content-Type':'application/json'}});
 type RequestRecord={path:string;body:any;headers:Headers};
 let records:RequestRecord[]=[];
-function mockApi(localOnline:boolean, badKey=false){
+function mockApi(localOnline:boolean, badKey=false, saved:unknown[]=[]){
  vi.stubGlobal('fetch',vi.fn(async (url:RequestInfo|URL,init?:RequestInit)=>{
    const path=String(url).replace('/api/v1','');const body=init?.body?JSON.parse(String(init.body)):null;const headers=new Headers(init?.headers);
    records.push({path,body,headers});
    if(path==='/health')return json({status:localOnline?'ok':'degraded',ollama:localOnline?'connected':'unavailable'});
    if(path==='/models')return localOnline?json(local):json({detail:'Ollama offline'},503);
    if(path==='/settings')return json({temperature:.2,max_tokens:1200});
-   if(path==='/benchmarks/catalog'||path==='/evaluations'&&!body)return json([]);
+   if(path==='/benchmarks/catalog')return json([]);
+   if(path==='/evaluations'&&!body)return json(saved);
    if(path==='/cloud/models')return badKey?json({detail:'Provider: API key rejected'},400):json(cloud);
    if(path==='/evaluations'&&body)return json({id:'UI-MOCK',question:body.question,category:'auto',mode:body.mode,generator_models:body.generator_models,judge_model:body.judge_model,status:'complete',stage:'Final verdict',confidence:'MEDIUM',final_answer:'56',rationale:'Mock response',created_at:'2026-12-27T00:00:00Z',responses:[],audit:null},202);
    return json({detail:'Unexpected test request'},404);
@@ -87,4 +88,14 @@ describe('optional cloud UI',()=>{
    expect(screen.queryByRole('checkbox',{name:/Cloud Candidate/})).toBeNull();
    expect(screen.queryByRole('checkbox',{name:/I agree to send my question/})).toBeNull();
  });
+});
+
+it('shows planned model calls and distinct exact-answer winner diagnostics',async()=>{
+ const saved={id:'UI-V4',methodology_version:4,question:'Known answer probe',category:'Benchmark',mode:'offline',generator_models:['local:1b','local:8b'],judge_model:'local:8b',status:'complete',stage:'Final verdict',confidence:'MEDIUM',best_model:'local:1b',final_answer:'56',rationale:'Exact check',created_at:'2026-12-27T00:00:00Z',responses:[],audit:{config:{profile:'fast',seed:42,temperature:0,context_tokens:8192,max_tokens:256,reference:''},events:[],comparisons:[],objective:{expected:'56',kind:'numeric',generators:{},final:{status:'pass',reason:'Exact match'}},review:null,telemetry:{calls:[],adjudication:{winner:'local:1b',basis:'exact_benchmark',rubric_winner:'local:8b',pairwise_winner:null,score_margin:22,abstention_margin:3,judge_preference_check:'fail',exact_winner:'local:1b',flags:['Judge preferred a response that failed the exact benchmark.']},usage:{calls:3,valid_calls:2,reported_input_tokens:24,reported_output_tokens:8,input_missing:1,output_missing:1,wall_ms:12}}}};
+ mockApi(true,false,[saved]);const u=userEvent.setup();render(<App/>);
+ await screen.findByText('Ollama connected');await screen.findByText('Planned model calls');
+ await u.click(screen.getByRole('button',{name:/Known answer probe/}));
+ await screen.findByText('Exact-answer winner: local:1b');
+ await screen.findByText('Decision diagnostics');await screen.findByText('Judge preferred a response that failed the exact benchmark.');
+ await screen.findByText('Input tokens reported');
 });

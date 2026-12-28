@@ -6,7 +6,7 @@ from .database import Base
 class Evaluation(Base):
     __tablename__ = "evaluations"
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
-    methodology_version: Mapped[int] = mapped_column(Integer, default=3, server_default="1")
+    methodology_version: Mapped[int] = mapped_column(Integer, default=4, server_default="1")
     question: Mapped[str] = mapped_column(Text)
     category: Mapped[str] = mapped_column(String(40), default="auto")
     mode: Mapped[str] = mapped_column(String(20), default="offline")

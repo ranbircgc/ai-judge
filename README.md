@@ -1,6 +1,8 @@
 # AI Judge | Local & Cloud Multi-Model Evaluation
 
-AI Judge is a local-first multi-model evaluation workspace. Ask several models the same question, then use a chosen judge to compare their responses. By default it uses local Ollama and makes no external inference calls. Version 3.1 adds optional bring-your-own-key cloud models, with explicit consent per run.
+[![CI](https://github.com/ranbircgc/ai-judge/actions/workflows/ci.yml/badge.svg)](https://github.com/ranbircgc/ai-judge/actions/workflows/ci.yml)
+
+AI Judge is a local-first multi-model evaluation workspace. Ask several models the same question, then use a chosen judge to compare their responses. By default it uses local Ollama and makes no external inference calls. Version 3.2 adds evidence-aware adjudication, decision diagnostics and usage reporting, building on optional bring-your-own-key cloud models, with explicit consent per run.
 
 The app presents actual generated answers and recorded results, not invented metrics. Users without Ollama can connect their own cloud-provider key instead.
 
@@ -8,7 +10,7 @@ Cloud-only Ollama tags are deliberately excluded from the local model picker. Ex
 
 ## Run locally
 
-Prerequisites: Python 3.11+, Node 22.12+ (or compatible newer Node), npm. [Ollama](https://ollama.com) is needed only for local inference.
+Prerequisites: Python 3.11+, Node 24.15+ (or compatible newer Node), npm. [Ollama](https://ollama.com) is needed only for local inference.
 
 First-time setup:
 
@@ -57,8 +59,11 @@ API keys are sent only in a request header to the loopback backend and the selec
 
 React · TypeScript · Vite · FastAPI · Python · SQLAlchemy · SQLite · Ollama · optional HTTPS cloud APIs · KaTeX
 
-## AI Judge v3: implemented features
+## AI Judge v3.2: implemented features
 
+- **Evidence-aware adjudication**: exact-answer outcomes determine the benchmark winner independently of rubric scores. Model preference and objective correctness are reported separately. Close scores, missing/truncated responses and conflicting pairwise preferences can abstain.
+- **Decision audit and usage**: report score margins, self-preference and order instability, reference-assisted judge preference accuracy, planned calls and observed input/output tokens with unavailable usage explicitly marked.
+- **Capability-aware local registry**: Ollama embedding-only models (and cloud manifests) are excluded from generated-text roles.
 - **Fast**: independent generation, blind rubric scoring and synthesis; no separate reviewer.
 - **Balanced**: adds a local review of the draft, optionally using a distinct local model.
 - **Deep**: scores candidates and compares every pair in both orders, limited to two to four generators. A unique pairwise winner must consistently defeat all others; ties, cycles and unstable comparisons do not force a winner.
@@ -81,6 +86,6 @@ cd ../frontend && npm test && npm run build
 
 ## Limitations
 
-Local model outputs and rubric judgments can be wrong. Qualitative confidence is not calibrated probability. A separate reviewer may share model-family biases or also have generated a candidate. Swapping order detects instability but cannot establish universal fairness. Exact-answer probes check a specified output contract, not broad reasoning ability. They are a small local smoke suite, not a standardized benchmark. Final verdicts are reference-assisted and must not be compared as if they were blind generators. Context checks use a conservative UTF-8 byte budget rather than model-specific tokenizer counts; seeded generation is not guaranteed bit-for-bit reproducible. Deep mode scales quadratically with the selected model count and may be slow. External web verification, comprehensive standardized datasets, execution of generated code, full multi-judge calibration and statistically valid population rankings remain outside this release.
+Local model outputs and rubric judgments can be wrong. Qualitative confidence is not calibrated probability. A separate reviewer may share model-family biases or also have generated a candidate. Swapping order detects instability but cannot establish universal fairness. Exact-answer probes check a specified output contract, not broad reasoning ability. They are a small local smoke suite, not a standardized benchmark. Final verdicts are reference-assisted and must not be compared as if they were blind generators. Context checks use a conservative UTF-8 byte budget rather than model-specific tokenizer counts; seeded generation is not guaranteed bit-for-bit reproducible. Deep mode scales quadratically with the selected model count and may be slow. External web verification, comprehensive standardized datasets, execution of generated code, full multi-judge calibration and statistically valid population rankings remain outside this release. The 3-point rubric abstention threshold is a policy choice, not a calibrated interval. Observed token and call counters do not constitute a billing total.
 
 See [V3_ROADMAP.md](V3_ROADMAP.md), [AI_JUDGE_METHODOLOGY.md](AI_JUDGE_METHODOLOGY.md), [V3_VALIDATION.md](V3_VALIDATION.md), and [CLOUD_MODE.md](CLOUD_MODE.md).

@@ -19,3 +19,10 @@ Date: 2026-12-27, local MacBook Air M3.
 - Mini-suite: both probes queued through the mini-suite UI, executed sequentially and completed. Python indexing: generator failed the exact check, reference-assisted verdict 5 passed. Boolean expression: generator TRUE and final TRUE both passed. No fake scores.
 
 Browser QA: profile and reviewer controls, objective catalog, mini-suite controls, comparison matrix, evidence anchor, expanded forward/reversed decisions, audit and telemetry rendered in app. Legacy four cases preserved at v3 migration. No cloud API calls or model downloads. No formal security or accessibility audit; no standardized benchmark performance claim.
+
+
+## v3.2 regression expansion
+
+- 37 backend checks, including deterministic objective-winner override, ambiguous/missing/truncated evidence abstention, rubric-vs-pairwise disagreement, self-preference flags, malformed rubric retry with usage retained, and model capability filtering.
+- 6 UI interaction checks including the new diagnostics, planned calls and usage, plus existing mocked cloud-only and hybrid flows.
+- Production Vite build verified. CI runs the backend and frontend with no cloud API key or Ollama service required.

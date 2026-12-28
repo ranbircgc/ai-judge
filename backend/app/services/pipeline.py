@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from ..models import Evaluation, EvaluationAudit, ModelResponse
 from .benchmarks import BY_ID, strict_match
+from .adjudication import adjudicate, usage_summary
 from .ollama import OllamaClient, OllamaError
 
 CAPS = {"accuracy":35, "reasoning":25, "relevance":15, "completeness":15, "clarity":10}
@@ -86,7 +87,8 @@ def telemetry(result, elapsed_ms):
     return metrics
 
 def record(audit, role, model, result, elapsed, **extra):
-    audit.telemetry={**(audit.telemetry or {}),"calls":[*((audit.telemetry or {}).get("calls",[])),{"role":role,"model":model,**telemetry(result,elapsed),**extra}]}
+    calls=[*((audit.telemetry or {}).get("calls",[])),{"role":role,"model":model,**telemetry(result,elapsed),**extra}]
+    audit.telemetry={**(audit.telemetry or {}),"calls":calls,"usage":usage_summary(calls)}
 
 def map_winner(winner, order):
     return order[0] if winner=="FIRST" else order[1] if winner=="SECOND" else "TIE"
@@ -121,19 +123,23 @@ async def structured(db, audit, client, model, prompt, cls, max_tokens, config, 
     error=None
     for attempt in range(1,3):
         started=time.perf_counter()
+        result={}
         try:
             retry_prompt=prompt if attempt==1 else prompt+"\nThe previous output failed validation. Produce a fresh JSON object matching the provided schema exactly. No markdown fences, emphasis, units, or extra tokens in exact-answer fields."
             options=kwargs_for(config,warm=True)
             options["seed"]=(config["seed"]+attempt-1)%2147483648
             result=await client.generate(model,retry_prompt,temperature=0,max_tokens=max_tokens,json_schema=cls.model_json_schema(),system=JUDGE_SYSTEM,**options)
             parsed=cls.model_validate_json(result["response"])
-            if isinstance(parsed,Rubric): parsed.scores()
+            if isinstance(parsed,Rubric):
+                parsed.scores()
+                if any(not 0 <= getattr(parsed,k) <= cap for k,cap in CAPS.items()):
+                    raise ValueError("Rubric score outside permitted range")
             record(audit,role,model,result,int((time.perf_counter()-started)*1000),attempt=attempt,seed=options["seed"],status="valid")
             db.commit()
             return parsed
         except (OllamaError,ValueError,KeyError) as exc:
-            error=exc
-            record(audit,role,model,{},int((time.perf_counter()-started)*1000),attempt=attempt,seed=(config["seed"]+attempt-1)%2147483648,status="error",error=str(exc)[:500])
+            error=exc if isinstance(exc,OllamaError) else ValueError("Model response failed schema or score validation")
+            record(audit,role,model,result,int((time.perf_counter()-started)*1000),attempt=attempt,seed=(config["seed"]+attempt-1)%2147483648,status="error",error=str(error)[:500])
             db.commit()
             if getattr(exc,"non_retryable",False):break
     raise OllamaError(f"Invalid or unavailable {cls.__name__} output: {error}")
@@ -232,6 +238,9 @@ async def run_evaluation(db_factory, evaluation_id: str, temperature: float=.2, 
                 unstable=any(p["status"] in {"unstable","incomplete"} for p in audit.comparisons)
                 log(audit,"pair",f"Consistent all-opponent winner: {winner or 'none'}")
                 db.commit()
+            adjudication=adjudicate(ranked,expected_count=len(rows),profile=config["profile"],judge=ev.judge_model,reviewer=config.get("reviewer_model"),pairs=audit.comparisons,objective=audit.objective,calls=audit.telemetry.get("calls",[]))
+            ev.best_model=adjudication["winner"]
+            audit.telemetry={**audit.telemetry,"adjudication":adjudication}
             stage(db,ev,audit,"Comparing and synthesizing")
             data={"question":ev.question,"reference":reference,"candidates":[{"id":r.answer_id,"scores":r.scores,"answer":r.content,"weaknesses":r.weaknesses} for r in ranked],"pairwise":[{"a":p["a"],"b":p["b"],"status":p["status"],"winner":p["winner"]} for p in audit.comparisons]}
             if probe:data["output_contract"]="final_answer must contain only the exact answer requested by the question."
@@ -255,7 +264,7 @@ async def run_evaluation(db_factory, evaluation_id: str, temperature: float=.2, 
                     db.commit()
                 elif ev.confidence=="HIGH":
                     ev.confidence="MEDIUM"
-                if unstable and ev.confidence=="HIGH":ev.confidence="MEDIUM"
+                if (unstable or adjudication["flags"]) and ev.confidence=="HIGH":ev.confidence="MEDIUM"
                 if probe:
                     check=strict_match(ev.final_answer,probe)
                     audit.objective={**audit.objective,"final":check}

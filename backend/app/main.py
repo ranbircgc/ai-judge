@@ -35,7 +35,7 @@ async def lifespan(app: FastAPI):
     for task in tasks: task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
 background_tasks: dict[str, asyncio.Task] = {}
-app = FastAPI(title="AI JUDGE", version="3.1.0", lifespan=lifespan)
+app = FastAPI(title="AI JUDGE", version="3.2.0", lifespan=lifespan)
 @app.exception_handler(RequestValidationError)
 async def safe_validation_error(request, exc):
     # Pydantic's default response may echo invalid user inputs; do not return them.
@@ -58,7 +58,7 @@ async def health():
 
 @app.get("/api/v1/models")
 async def models():
-    try: result = await OllamaClient().models()
+    try: result = await OllamaClient().completion_models()
     except OllamaError as e: raise HTTPException(503, str(e)) from e
     # Exclude Ollama Cloud-only tags: local evaluation must never silently use remote inference.
     return [{"name":x.get("name"), "size":x.get("size"), "modified_at":x.get("modified_at"), "details":x.get("details",{})} for x in result if is_local_model(x)]
@@ -123,7 +123,7 @@ async def create_evaluation(payload: EvaluationCreate, db: Session = Depends(get
         except CloudError as exc:
             if cloud_client:cloud_client.clear()
             raise HTTPException(400,str(exc)) from None
-    ev=Evaluation(methodology_version=3,id=f"AIJ-{uuid.uuid4().hex[:8].upper()}",question=payload.question,
+    ev=Evaluation(methodology_version=4,id=f"AIJ-{uuid.uuid4().hex[:8].upper()}",question=payload.question,
                   category="Benchmark" if payload.benchmark_id else payload.category,mode=payload.mode,
                   generator_models=payload.generator_models,judge_model=payload.judge_model)
     config={k:data[k] for k in ("temperature","max_tokens","profile","reviewer_model","reference","seed","context_tokens","benchmark_id","cloud_provider")}

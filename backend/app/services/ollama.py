@@ -1,3 +1,4 @@
+import asyncio
 import httpx
 from urllib.parse import urlparse
 from ..core.config import get_settings
@@ -20,13 +21,32 @@ class OllamaClient:
         except (httpx.HTTPError, ValueError) as e:
             raise OllamaError(f"Ollama is unavailable at {self.settings.ollama_url}. Start it with `ollama serve`. ({e.__class__.__name__})")
 
-    async def local_model_names(self) -> set[str]:
-        """Return only locally stored Ollama models.
+    async def completion_models(self):
+        """Filter local catalog via Ollama's explicit model capabilities.
 
-        Ollama's `/api/tags` can include cloud-only tags with a reported size of
-        zero. They must never enter this local-first application's model pool.
+        Older Ollama versions do not return capabilities; retain legacy candidates
+        except known embedding families, and never use cloud manifests.
         """
-        return {item.get("name") for item in await self.models() if is_local_model(item)}
+        rows=[item for item in await self.models() if is_local_model(item)]
+        async with httpx.AsyncClient(timeout=3, trust_env=False) as client:
+            semaphore=asyncio.Semaphore(4)
+            async def check(item):
+                async with semaphore:
+                    try:
+                        r=await client.post(f"{self.settings.ollama_url}/api/show",json={"model":item["name"]})
+                        r.raise_for_status()
+                        info=r.json()
+                        caps=info.get("capabilities") if isinstance(info,dict) else None
+                        if isinstance(caps,list): return item if "completion" in caps else None
+                    except (httpx.HTTPError, ValueError):
+                        pass
+                    name=item["name"].lower()
+                    return None if any(f in name for f in ("embed","minilm","bge-","e5-","rerank")) else item
+            results=await asyncio.gather(*(check(item) for item in rows))
+        return [item for item in results if item is not None]
+
+    async def local_model_names(self) -> set[str]:
+        return {item["name"] for item in await self.completion_models()}
     async def generate(self, model: str, prompt: str, *, temperature: float = .2, max_tokens: int = 1200, json_schema: dict | None = None, system: str | None = None, seed: int = 42, context_tokens: int = 8192, keep_alive: str = "0", think: bool | None = None):
         # Use a conservative UTF-8 byte budget, reserving space for model template/output.
         # Different tokenizer families vary; reject oversized requests instead of clipping silently.
