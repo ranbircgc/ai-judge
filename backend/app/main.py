@@ -1,4 +1,4 @@
-import asyncio, json, uuid
+import asyncio, json, uuid, re
 from contextlib import asynccontextmanager
 from datetime import datetime, UTC
 from fastapi import Depends, FastAPI, HTTPException, Header
@@ -40,7 +40,39 @@ app = FastAPI(title="AI JUDGE", version="3.2.0", lifespan=lifespan)
 async def safe_validation_error(request, exc):
     # Pydantic's default response may echo invalid user inputs; do not return them.
     return JSONResponse(status_code=422,content={"detail":[{"loc":list(e["loc"]),"msg":e["msg"],"type":e["type"]} for e in exc.errors()]})
-app.add_middleware(CORSMiddleware, allow_origins=get_settings().cors_origins.split(","), allow_methods=["*"], allow_headers=["*"])
+# The loopback API contains saved prompts and accepts provider keys. CORS alone
+# does not block unsolicited requests, nor same-origin DNS rebinding.
+def loopback_host(value: str) -> bool:
+    match=re.fullmatch(r"(?:localhost|127\.0\.0\.1|\[::1\])(?::([0-9]{1,5}))?",value,re.IGNORECASE)
+    return bool(match and (match.group(1) is None or 0 < int(match.group(1)) <= 65535))
+
+def configured_origins() -> list[str]:
+    origins={"http://127.0.0.1:5173","http://localhost:5173"}
+    for origin in get_settings().cors_origins.split(","):
+        origin=origin.strip()
+        if origin.startswith("http://") and loopback_host(origin.removeprefix("http://")):
+            origins.add(origin)
+    return sorted(origins)
+
+app.add_middleware(CORSMiddleware, allow_origins=configured_origins(), allow_methods=["GET","POST","PUT","DELETE","OPTIONS"], allow_headers=["Content-Type","X-AI-Judge-Key"])
+
+@app.middleware("http")
+async def local_request_guard(request, call_next):
+    host=request.headers.get("host","")
+    if not loopback_host(host):
+        return JSONResponse(status_code=403,content={"detail":"Local loopback Host required."})
+    if request.url.path.startswith("/api/"):
+        origin=request.headers.get("origin")
+        fetch_site=request.headers.get("sec-fetch-site","")
+        allowed=origin in {*configured_origins(),"http://"+host}
+        if (origin is not None and not allowed) or (fetch_site in {"cross-site","same-site"} and not allowed):
+            return JSONResponse(status_code=403,content={"detail":"Untrusted browser request."},headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"})
+    response=await call_next(request)
+    response.headers["Cache-Control"]="no-store"
+    response.headers["X-Content-Type-Options"]="nosniff"
+    response.headers["Referrer-Policy"]="no-referrer"
+    response.headers["X-Frame-Options"]="DENY"
+    return response
 
 @app.get("/")
 def root():

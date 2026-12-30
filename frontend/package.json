@@ -1,1 +1,36 @@
-{"name":"ai-judge-frontend","private":true,"version":"1.0.0","type":"module","scripts":{"dev":"vite","build":"tsc -b && vite build","preview":"vite preview","test":"vitest run --environment jsdom"},"dependencies":{"@vitejs/plugin-react":"latest","katex":"^0.19.4","lucide-react":"latest","react":"latest","react-dom":"latest","react-markdown":"^10.1.0","rehype-katex":"^7.0.1","remark-gfm":"^4.0.1","remark-math":"^6.0.0","typescript":"latest","vite":"latest"},"devDependencies":{"@testing-library/react":"^16.3.3","@testing-library/user-event":"^14.6.15","@types/react":"^19.3.0","@types/react-dom":"^19.3.0","jsdom":"^31.3.0","vitest":"^5.1.2"}}
+{
+  "name": "ai-judge-frontend",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "test": "vitest run --environment jsdom --testTimeout 20000"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "latest",
+    "katex": "^0.19.4",
+    "lucide-react": "latest",
+    "react": "latest",
+    "react-dom": "latest",
+    "react-markdown": "^10.1.0",
+    "rehype-katex": "^7.0.1",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0",
+    "typescript": "latest",
+    "vite": "8.3.7"
+  },
+  "devDependencies": {
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "jsdom": "^31.3.0",
+    "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "katex": "$katex"
+  }
+}

@@ -108,7 +108,7 @@ def api(monkeypatch,tmp_path):
         with factory() as db:yield db
     main.app.dependency_overrides[get_db]=override
     try:
-        with TestClient(main.app) as client:yield client,tmp_path
+        with TestClient(main.app,base_url="http://127.0.0.1:8000") as client:yield client,tmp_path
     finally:main.app.dependency_overrides.clear()
 
 def wait_case(client,eid):
@@ -214,3 +214,28 @@ def test_http_redirect_is_not_followed(monkeypatch):
     with pytest.raises(CloudError):
         asyncio.run(CloudClient("groq",KEY).models())
     assert len(seen)==1 and seen[0].url.host=="api.groq.com"
+
+def test_loopback_api_rejects_dns_rebinding_and_untrusted_browser_origin(api):
+    client,_=api
+    route="/api/v1/evaluations"
+    for headers in [
+        {"Host":"attacker.invalid:8000"},
+        {"Host":"localhost.attacker.invalid"},
+        {"Origin":"https://attacker.invalid"},
+        {"Origin":"null"},
+        {"Origin":"http://127.0.0.1:9999"},
+        {"Sec-Fetch-Site":"cross-site"},
+        {"Sec-Fetch-Site":"same-site"},
+    ]:
+        assert client.get(route,headers=headers).status_code==403,headers
+        assert client.post(route,json=payload(),headers=headers).status_code==403,headers
+    for headers in ({},{"Host":"localhost:5173","Origin":"http://localhost:5173"},
+                    {"Origin":"http://127.0.0.1:5173","Sec-Fetch-Site":"same-site"},
+                    {"Sec-Fetch-Site":"same-origin"}):
+        result=client.get(route,headers=headers)
+        assert result.status_code==200,headers
+        assert result.json()==[]
+        assert result.headers["cache-control"]=="no-store"
+        assert result.headers["x-content-type-options"]=="nosniff"
+    preflight=client.options(route,headers={"Origin":"http://127.0.0.1:5173","Access-Control-Request-Method":"POST","Access-Control-Request-Headers":"content-type,x-ai-judge-key"})
+    assert preflight.status_code==200 and preflight.headers["access-control-allow-origin"]=="http://127.0.0.1:5173"

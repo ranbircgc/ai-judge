@@ -122,7 +122,7 @@ def test_api_cancel_preserves_case_and_catalog(monkeypatch,factory):
     async def slow(*args):await asyncio.sleep(60)
     monkeypatch.setattr(main,"OllamaClient",Local);monkeypatch.setattr(main,"run_evaluation",slow)
     try:
-        with TestClient(main.app) as c:
+        with TestClient(main.app,base_url="http://127.0.0.1:8000") as c:
             assert len(c.get("/api/v1/benchmarks/catalog").json())==8
             payload={"question":"Test question","generator_models":["a","b"],"judge_model":"j","profile":"deep","reviewer_model":"r"}
             bad=c.post("/api/v1/evaluations",json=payload|{"benchmark_id":"arithmetic-1"});assert bad.status_code==422

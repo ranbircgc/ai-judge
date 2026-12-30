@@ -31,3 +31,7 @@ Observed model-call usage includes provider-reported input/output token counts, 
 - [OWASP LLM prompt injection prevention](https://cheatsheetseries.owasp.org/cheatsheets/LLM_Prompt_Injection_Prevention_Cheat_Sheet.html)
 - [Ollama model information](https://docs.ollama.com/api/show)
 - [GitHub Actions Python testing](https://docs.github.com/en/actions/tutorials/build-and-test-code/python) and [Node testing](https://docs.github.com/en/actions/tutorials/build-and-test-code/nodejs)
+
+## Interface and local browser safeguards
+
+The graphite-and-copper lab presentation keeps the existing adjudication method unchanged. The research basis remains [MT-Bench and Chatbot Arena](https://arxiv.org/abs/2306.05685), including positional and self-preference limitations, and the independent [position-bias study](https://arxiv.org/abs/2406.07791). Model agreement is not calibrated factual accuracy. Local API Host checks and browser Origin/Fetch Metadata validation follow [FastAPI middleware guidance](https://fastapi.tiangolo.com/advanced/middleware/) and [MDN Fetch Metadata](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Fetch_metadata). The application is a single-user loopback service, not an authenticated remote deployment. The frontend requests fresh cloud consent for the current draft or selected suite and after failed attempts.

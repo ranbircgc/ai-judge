@@ -8,7 +8,7 @@ const cloud=[{name:'cloud:groq:mock-a',display_name:'Cloud Candidate',source:'cl
 const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status,headers:{'Content-Type':'application/json'}});
 type RequestRecord={path:string;body:any;headers:Headers};
 let records:RequestRecord[]=[];
-function mockApi(localOnline:boolean, badKey=false, saved:unknown[]=[]){
+function mockApi(localOnline:boolean, badKey=false, saved:unknown[]=[], rejectRun=false){
  vi.stubGlobal('fetch',vi.fn(async (url:RequestInfo|URL,init?:RequestInit)=>{
    const path=String(url).replace('/api/v1','');const body=init?.body?JSON.parse(String(init.body)):null;const headers=new Headers(init?.headers);
    records.push({path,body,headers});
@@ -18,6 +18,7 @@ function mockApi(localOnline:boolean, badKey=false, saved:unknown[]=[]){
    if(path==='/benchmarks/catalog')return json([]);
    if(path==='/evaluations'&&!body)return json(saved);
    if(path==='/cloud/models')return badKey?json({detail:'Provider: API key rejected'},400):json(cloud);
+   if(path==='/evaluations'&&body&&rejectRun)return json({detail:'Provider quota unavailable'},429);
    if(path==='/evaluations'&&body)return json({id:'UI-MOCK',question:body.question,category:'auto',mode:body.mode,generator_models:body.generator_models,judge_model:body.judge_model,status:'complete',stage:'Final verdict',confidence:'MEDIUM',final_answer:'56',rationale:'Mock response',created_at:'2026-12-27T00:00:00Z',responses:[],audit:null},202);
    return json({detail:'Unexpected test request'},404);
  }));
@@ -25,6 +26,7 @@ function mockApi(localOnline:boolean, badKey=false, saved:unknown[]=[]){
 beforeEach(()=>{records=[];localStorage.clear();vi.stubGlobal('scrollTo',vi.fn());});
 afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.restoreAllMocks()});
 async function connect(u:ReturnType<typeof userEvent.setup>){
+ const toggle=screen.queryByRole('button',{name:/Show cloud connection/});if(toggle)await u.click(toggle);
  await u.type(screen.getByLabelText('Cloud API key'),KEY);
  await u.click(screen.getByRole('button',{name:'Connect & list models'}));
  await screen.findByRole('checkbox',{name:/Cloud Candidate/});
@@ -98,4 +100,27 @@ it('shows planned model calls and distinct exact-answer winner diagnostics',asyn
  await screen.findByText('Exact-answer winner: local:1b');
  await screen.findByText('Decision diagnostics');await screen.findByText('Judge preferred a response that failed the exact benchmark.');
  await screen.findByText('Input tokens reported');
+});
+
+it('requires fresh cloud consent when the prompt changes or the user changes workspace',async()=>{
+ mockApi(false,false,[],true);const u=userEvent.setup();render(<App/>);
+ await screen.findByText('Ollama offline');await connect(u);
+ await u.click(screen.getByRole('checkbox',{name:/Cloud Candidate/}));
+ await u.selectOptions(screen.getByLabelText('Judge model'),'cloud:groq:mock-j');
+ const question=screen.getByLabelText('Evaluation question');
+ await u.type(question,'Compare two approaches');
+ const consent=()=>screen.getByRole('checkbox',{name:/I agree to send my question/}) as HTMLInputElement;
+ const run=()=>screen.getByRole('button',{name:'Run evaluation'}) as HTMLButtonElement;
+ await u.click(consent());expect(run().disabled).toBe(false);
+ await u.type(question,' with a new detail');
+ expect(consent().checked).toBe(false);expect(run().disabled).toBe(true);
+ await u.click(consent());expect(run().disabled).toBe(false);
+ await u.click(screen.getByRole('button',{name:'Benchmarks'}));
+ await u.click(screen.getByRole('button',{name:'Courtroom'}));
+ expect(consent().checked).toBe(false);expect(run().disabled).toBe(true);
+ expect(records.filter(r=>r.path==='/evaluations'&&r.body)).toHaveLength(0);
+ await u.click(consent());await u.click(run());
+ await screen.findByText('Provider quota unavailable');
+ expect(consent().checked).toBe(false);expect(run().disabled).toBe(true);
+ expect(records.filter(r=>r.path==='/evaluations'&&r.body)).toHaveLength(1);
 });
