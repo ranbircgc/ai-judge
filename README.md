@@ -10,44 +10,85 @@ Cloud-only Ollama tags are deliberately excluded from the local model picker. Ex
 
 ## Run locally
 
-Prerequisites: Python 3.11+, Node 24.15+ (or compatible newer Node), npm. [Ollama](https://ollama.com) is needed only for local inference.
+Install [Python](https://www.python.org/downloads/) 3.12 (recommended; Python 3.11+ is supported by the application) and [Node.js](https://nodejs.org/) 24.15+ in the 24.x release line with npm. The locked frontend dependencies also accept Node 22.22.2+ in the 22.x line or Node 26+. Check `python3 --version` (or `python --version` on Windows), `node --version`, and `npm --version`. Internet is needed for initial package/model downloads.
 
-First-time setup:
+**Get the source:** clone with Git, or open [the repository](https://github.com/ranbircgc/ai-judge), select **Code > Download ZIP**, extract it, and open a terminal in the extracted folder (normally `ai-judge-main`). No Git installation is required when using the ZIP.
 
 ```bash
 git clone https://github.com/ranbircgc/ai-judge.git
-cd ai-judge/backend
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-cd ../frontend
-npm ci
+cd ai-judge
 ```
 
-Start the application from the project root. Keep this terminal open while you use AI JUDGE:
+### macOS and Linux
+
+From the project root, install both dependency sets in an isolated Python environment and from the locked npm dependencies:
 
 ```bash
-cd .. # return from the frontend directory to the repository root
+cd backend
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+cd ../frontend
+npm ci
+cd ..
+```
+
+Start both services from the project root. The launcher waits for the backend and frontend, prints a clear message if a port is already occupied, and reports readiness when both services respond. Keep this terminal open while using AI Judge:
+
+```bash
 chmod +x run-local.sh
 ./run-local.sh
 ```
 
-For the optional local runtime, start Ollama in a separate terminal and install the models you want, for example:
+### Windows (PowerShell)
 
-```bash
-ollama serve
-ollama pull qwen3:1.7b
+From the extracted or cloned project root, install dependencies:
+
+```powershell
+cd backend
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+cd ../frontend
+npm ci
+cd ..
 ```
 
-Open [http://localhost:5173](http://localhost:5173) on your computer. API documentation is available at `http://127.0.0.1:8000/docs`.
+If PowerShell blocks the npm script, use `npm.cmd ci` and `npm.cmd run dev` instead. If Python is not on PATH, use the Windows Python launcher (for example `py -3.12 -m venv .venv`) instead of the first Python command. Start the backend and frontend in **two separate** PowerShell windows, each initially opened in the project root:
+
+```powershell
+# Terminal 1
+cd backend
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+```powershell
+# Terminal 2 (wait until Terminal 1 reports Application startup complete)
+cd frontend
+npm run dev
+```
+
+### Open the app
+
+Once the launcher reports readiness (or both Windows terminals are ready), open [http://127.0.0.1:5173](http://127.0.0.1:5173). API documentation is available at [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs), and the backend health endpoint is [http://127.0.0.1:8000/api/v1/health](http://127.0.0.1:8000/api/v1/health). Without Ollama, health may be `degraded` with Ollama unavailable while the app itself works. Keep both services running; press Ctrl+C in their terminal(s) to stop them. Saved cases are stored in `backend/ai_judge.db` by default.
+
+### Local inference (optional)
+
+No model or provider credential is bundled. The application can launch without Ollama, but a real evaluation needs at least one usable inference model. Install [Ollama](https://docs.ollama.com/quickstart) for free local inference. Open the Ollama desktop app on macOS/Windows, or start `ollama serve` in a dedicated terminal if its local server is not already running. In a separate terminal, download individual models appropriate for your machine:
+
+```bash
+ollama pull qwen3:1.7b
+ollama pull granite3.3:2b
+ollama list
+```
+
+These are example small local chat models; downloads require disk space and inference requires sufficient RAM. Check their [Qwen](https://ollama.com/library/qwen3) and [Granite](https://ollama.com/library/granite3.3) model pages and licenses. A single model can run a self-check, but comparing independent candidates requires more than one generator; a distinct judge/reviewer reduces self-preference bias. For a first test, refresh the model registry, choose Fast mode, select the available generator(s) and judge, then ask a simple question or configure an exact-answer probe from **Benchmarks**. Results are actual inference and may be wrong, especially with small models.
 
 ## Cloud-only mode (no Ollama required)
 
 1. Run the Python backend and React frontend using the setup above, even if Ollama is not installed.
-2. In Courtroom or Models, open **Optional cloud models**. Choose Groq, OpenRouter, Google Gemini or OpenAI.
+2. In Courtroom or Models, open **Optional cloud models** (expand **Show cloud connection** if collapsed). Choose Groq, OpenRouter, Google Gemini or OpenAI.
 3. Obtain your own provider API key, paste it into the masked field, and click **Connect & list models**. Only provider-advertised model IDs can be selected. Availability of text chat models and quotas can vary.
 4. Select cloud generators and a cloud judge for cloud-only mode, or mix cloud and local models for hybrid mode. The app calculates the mode from the selected roles.
-5. Read and check the explicit data/usage consent, then run. Cloud providers receive the prompts, candidate responses, and supplied references needed for their selected roles. Provider pricing, quotas, retries and data policies apply. No paid provider is enabled automatically.
+5. Read and check the explicit data/usage consent, then run. Cloud providers receive the prompts, candidate responses, and supplied references needed for their selected roles. Provider pricing, quotas, retries and data policies apply. No paid provider is enabled automatically. Cloud availability and free quotas depend on the provider; you are responsible for usage charges on your own account.
 6. Disconnect or reload to forget the key for future runs. Cancel existing queued/running cases separately.
 
 API keys are sent only in a request header to the loopback backend and the selected provider over HTTPS. They are kept in memory during the page/run, never written to saved settings, SQLite cases, logs or exports. No arbitrary cloud base URL is accepted. Read [CLOUD_MODE.md](CLOUD_MODE.md) for configuration and security limitations.
@@ -83,6 +124,8 @@ Start using the existing instructions above. The v3 additive audit table is crea
 cd backend && .venv/bin/python -m pytest -q
 cd ../frontend && npm test && npm run build
 ```
+
+On Windows, use `.venv\Scripts\python.exe -m pytest -q` from `backend` instead. All automated tests use synthetic fixture data and mocked providers; they require no provider account, real API key or Ollama download.
 
 ## Limitations
 
